@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: FogRoute - Winter Commute & Highway Visibility Intelligence
+
+Globals:
+  Function:
+    Timeout: 90
+    MemorySize: 512
+    Runtime: python3.12
+    Environment:
+      Variables:
+        TRIPS_TABLE: !Ref TripsTable
+        SNS_TOPIC_ARN: !Ref FogAlertsTopic
+
+Resources:
+  # DynamoDB Table for saved trips
+  TripsTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      PrimaryKey:
+        Name: tripId
+        Type: String
+
+  # SNS Topic for alerts
+  FogAlertsTopic:
+    Type: AWS::SNS::Topic
+
+  # API Gateway
+  FogRouteApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: Prod
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+
+  # Main Lambda Function for API requests
+  FogRouteFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: handler.lambda_handler
+      Events:
+        AnalyzeRoute:
+          Type: Api
+          Properties:
+            Path: /analyze-route
+            Method: post
+            RestApiId: !Ref FogRouteApi
+        SaveTrip:
+          Type: Api
+          Properties:
+            Path: /trips
+            Method: post
+            RestApiId: !Ref FogRouteApi
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TripsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt FogAlertsTopic.TopicName
+
+  # Scheduled Lambda for Fog Alerts rechecks
+  CheckAlertsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: handler.check_alerts_handler
+      Events:
+        CheckSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TripsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt FogAlertsTopic.TopicName
+
+Outputs:
+  ApiUrl:
+    Description: "API Gateway endpoint URL for Prod stage"
+    Value: !Sub "https://${FogRouteApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/"
+  SnsTopicArn:
+    Description: "SNS Topic ARN for alerts"
+    Value: !Ref FogAlertsTopic
